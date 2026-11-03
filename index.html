@@ -28,6 +28,7 @@
       <div class="header-sort-pills" role="group" aria-label="빠른 정렬">
         <button type="button" class="sort-pill" data-sort-pill="interest" aria-pressed="true">관심도순</button>
         <button type="button" class="sort-pill" data-sort-pill="review" aria-pressed="false">네이버 리뷰순</button>
+        <button type="button" class="sort-pill" data-sort-pill="distance" aria-pressed="false">가까운 순</button>
         <button type="button" class="sort-pill" data-sort-pill="time" aria-pressed="false">거리/시간순</button>
       </div>
 
@@ -64,6 +65,7 @@
             <select id="sort-select" aria-label="결과 정렬">
               <option value="interest">관심도 높은 순</option>
               <option value="review">네이버 리뷰 많은 순</option>
+              <option value="distance">가까운 순 (직선거리)</option>
               <option value="time">이동 시간 짧은 순</option>
             </select>
           </label>
@@ -75,8 +77,8 @@
           <span class="rail-icon" aria-hidden="true">⇅</span>
           <span id="mobile-sort-label">정렬: 관심도순</span>
         </button>
-        <button type="button" class="rail-chip rail-chip-ribbon" data-quick-name="estimate" data-quick-value="yes" aria-pressed="false">
-          개별화장실 추정
+        <button type="button" class="rail-chip rail-chip-ribbon" data-quick-name="estimate" data-quick-value="tent" aria-pressed="false">
+          텐트 개별화장실
         </button>
         <button type="button" class="rail-chip" data-quick-name="induty" data-quick-value="자동차야영장" aria-pressed="false">
           오토캠핑
@@ -104,6 +106,21 @@
         </button>
       </div>
 
+      <div class="feature-tools" aria-label="검색 도구">
+        <button type="button" id="choose-origin">출발지 주소</button>
+        <label class="travel-limit-label">이동 시간
+          <select id="max-travel" aria-label="최대 예상 이동 시간">
+            <option value="">전체</option><option value="60">1시간 이내</option>
+            <option value="120">2시간 이내</option><option value="180">3시간 이내</option>
+          </select>
+        </label>
+        <button type="button" id="saved-only" aria-pressed="false">♡ 찜한 곳</button>
+        <button type="button" id="open-compare" disabled>비교 0/4</button>
+        <button type="button" id="share-search">조건 공유</button>
+      </div>
+      <p id="travel-status" class="feature-status" role="status" hidden></p>
+      <button type="button" id="retry-travel" class="feature-retry" hidden>이동 시간 다시 계산</button>
+      <p id="app-notice" class="feature-status" role="status" hidden></p>
       <ul id="active-filters" class="active-filters" hidden></ul>
     </div>
 
@@ -128,14 +145,19 @@
               </div>
               <p id="filter-hint" class="help">묶음 안에서는 하나만 맞아도 되고, 다른 묶음끼리는 모두 맞아야 합니다.</p>
 
-              <fieldset class="choice-group choice-group-ribbon" id="estimate-group">
-                <legend>개별 화장실 추정</legend>
+              <fieldset class="choice-group" id="estimate-group">
+                <legend>화장실·샤워실</legend>
                 <div class="choices" id="estimate-choices">
-                  <label class="choice choice-ribbon"><input type="checkbox" name="estimate" value="yes"><span>개별화장실 추정</span></label>
-                  <label class="choice"><input type="checkbox" name="estimate" value="no"><span>일반 공용 중심</span></label>
+                  <label class="choice"><input type="checkbox" name="estimate" value="tent"><span>텐트 사이트 개별화장실</span></label>
+                  <label class="choice"><input type="checkbox" name="estimate" value="glamping"><span>글램핑 내부화장실</span></label>
+                  <label class="choice"><input type="checkbox" name="estimate" value="caravan"><span>카라반 내부화장실</span></label>
+                  <label class="choice"><input type="checkbox" name="estimate" value="toilet"><span>개별화장실 문구 (유형 미확인)</span></label>
+                  <label class="choice"><input type="checkbox" name="estimate" value="shower"><span>개별샤워실</span></label>
+                  <label class="choice"><input type="checkbox" name="estimate" value="estimate"><span>화장실 수 기준 추정</span></label>
+                  <label class="choice"><input type="checkbox" name="estimate" value="unknown"><span>화장실 정보 미확인</span></label>
                 </div>
+                <p class="help">선택한 숙박 유형의 시설만 확인하세요. 일부 사이트·객실만 제공하거나 추가 요금이 있을 수 있습니다. 미확인은 공용이라는 뜻이 아닙니다.</p>
               </fieldset>
-
               <fieldset class="choice-group" id="induty-group">
                 <legend>캠핑 유형 (업종)</legend>
                 <div class="choices" id="induty-choices">
@@ -150,6 +172,8 @@
               <fieldset class="choice-group" id="sido-group">
                 <legend>지역 (시도)</legend>
                 <div class="choices" id="sido-choices"></div>
+                <label class="select-label" for="district-select">시군구</label>
+                <select id="district-select"><option value="">시군구 전체</option></select>
               </fieldset>
 
               <p id="chip-note" class="help">테마·분위기·시설은 고캠핑 공식 소개와 내부시설 문구를 기반으로 매칭합니다.</p>
@@ -296,7 +320,8 @@
                     <dd>한국관광공사 고캠핑 정보 조회서비스 <a href="https://www.data.go.kr/data/15101933/openapi.do" target="_blank" rel="noopener noreferrer">data.go.kr 15101933</a> 및 고캠핑 웹사이트 안내 기준.</dd>
                   </div>
                 </dl>
-                <p class="caution"><strong>개별 화장실 안내:</strong> 고캠핑 글램핑·카라반 내부시설에 내부화장실이나 내부샤워실이 있거나, 고캠핑 소개·특징 문구에 개별·개인·전용 화장실(샤워실)이나 객실 안 화장실이 적혀 있으면 「개별화장실」로 표시합니다. 공용·남녀 화장실이나 관리동 시설을 말하는 문구는 제외합니다. 이런 근거 없이 화장실 수만 전체 사이트 수의 80% 이상인 곳은 「개별화장실 추정」으로 표시합니다. 일부 객실이나 사이트에만 있는 경우도 포함되니 예약 전에 확인하세요.</p>
+                <p class="caution"><strong>화장실·샤워실 안내:</strong> 고캠핑 내부시설과 소개 문구를 근거로 텐트 사이트 개별화장실, 글램핑·카라반 내부화장실, 개별샤워실을 구분합니다. 샤워실만 있는 기록은 화장실 근거로 사용하지 않습니다. 화장실 수 비율만 높은 곳은 추정으로 따로 표시하며, 정보 미확인은 시설이 없다는 뜻이 아닙니다. 일부 객실·사이트만 제공할 수 있으니 예약 전 확인하세요.</p>
+                <p class="caution">이동 시간은 OSRM 도로 데이터의 예상치이며 실시간 교통·요금은 반영하지 않습니다. 가까운 순은 직선거리입니다. 좌표가 없는 장소는 거리·시간 계산에서 제외됩니다.</p>
               </section>
             </details>
           </div>
@@ -332,7 +357,34 @@
     </div>
   </dialog>
 
+  <dialog id="origin-modal" class="modal">
+    <div class="modal-card">
+      <div class="modal-header"><h2>출발지 주소 검색</h2><button type="button" data-close-dialog="origin-modal" aria-label="닫기">×</button></div>
+      <form id="origin-form" class="modal-body">
+        <label for="origin-address">도로명 또는 지번 주소</label>
+        <input id="origin-address" type="search" autocomplete="street-address" placeholder="예: 서울 중구 세종대로 110" required maxlength="200">
+        <button type="submit">주소 찾기</button>
+        <p id="origin-search-status" role="status"></p>
+        <ul id="origin-search-results" class="origin-results"></ul>
+        <p class="help">지도 빈 곳을 눌러 출발지를 지정할 수도 있습니다.</p>
+      </form>
+    </div>
+  </dialog>
+  <dialog id="compare-modal" class="modal compare-modal">
+    <div class="modal-card">
+      <div class="modal-header"><h2>캠핑장 비교</h2><button type="button" data-close-dialog="compare-modal" aria-label="닫기">×</button></div>
+      <div id="compare-content" class="modal-body"></div>
+      <div class="compare-footer"><button type="button" id="clear-comparison">비교 선택 모두 지우기</button></div>
+    </div>
+  </dialog>
+  <dialog id="share-modal" class="modal">
+    <div class="modal-card"><div class="modal-header"><h2>검색 조건 공유</h2><button type="button" data-close-dialog="share-modal" aria-label="닫기">×</button></div>
+      <div class="modal-body"><label for="share-url">아래 링크를 복사하세요</label><input id="share-url" readonly></div>
+    </div>
+  </dialog>
   <script src="https://oapi.map.naver.com/openapi/v3/maps.js?ncpKeyId=87xq6182ef&submodules=geocoder"></script>
+  <script src="camping-core.js"></script>
   <script src="app.js"></script>
+  <script src="features.js"></script>
 </body>
 </html>

@@ -18,7 +18,7 @@ import time
 import re
 import argparse
 import subprocess
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 import urllib.request
 import urllib.parse
 from bs4 import BeautifulSoup
@@ -462,6 +462,7 @@ def extract_apollo_candidates(html):
                 if v.get("cafeBlogReviewsTotal") is not None
                 else v.get("blogCafeReviewCount")
             )
+            counts_complete = vis_raw is not None and blog_raw is not None
             vis = to_int(vis_raw)
             blog = to_int(blog_raw)
 
@@ -477,6 +478,7 @@ def extract_apollo_candidates(html):
                 "blog": blog,
                 "total": vis + blog,
                 "typename": tn,
+                "countsComplete": counts_complete,
             })
 
     return candidates
@@ -526,6 +528,7 @@ def parse_naver_search_html(html, item, is_addr_query=False):
 
         result = {
             "total": cand["total"],
+            "countsComplete": cand.get("countsComplete", False),
             "visitor": cand["visitor"],
             "blog": cand["blog"],
             "placeId": cand["placeId"],
@@ -572,6 +575,7 @@ def parse_naver_search_html(html, item, is_addr_query=False):
             continue
         tot, vis, blog = extract_counts_from_text(combined_txt)
         return {
+            "countsComplete": bool(re.search(r"방문자\s*리뷰", combined_txt) and re.search(r"블로그\s*리뷰", combined_txt)),
             "total": tot,
             "visitor": vis,
             "blog": blog,
@@ -640,6 +644,7 @@ def fetch_campsite_review(item):
                         res["total"] = res2["total"]
                         res["visitor"] = res2["visitor"]
                         res["blog"] = res2["blog"]
+                        res["countsComplete"] = res2.get("countsComplete", False)
                         if res2.get("placeAddr"):
                             res["placeAddr"] = res2["placeAddr"]
                         res["matchedQuery"] = f"{q} -> {fq}"
@@ -663,6 +668,31 @@ def fetch_campsite_review(item):
         "url": None,
         "matchedQuery": queries[0][0] if queries else "",
     }
+
+
+def refresh_review(item, today_str, rediscover=False):
+    """Only complete responses advance the successful collection date."""
+    previous = item.get("naverReview")
+    previous = previous if isinstance(previous, dict) else {}
+    direct = previous.get("placeId") and previous.get("placeName") and not rediscover
+    candidate = fetch_place_detail_by_id(str(previous["placeId"])) if direct else fetch_campsite_review(item)
+    result = dict(previous)
+    status = "failed"
+    if candidate and candidate.get("placeId"):
+        if not candidate.get("countsComplete", False):
+            status = "incomplete"
+            if not result:
+                result = {k: v for k, v in candidate.items() if k not in ("updatedAt","visitor","blog","total")}
+        elif candidate.get("total", 0) == 0 and previous.get("total", 0) > 0:
+            status = "unconfirmed_zero"
+        else:
+            result.update({k: v for k,v in candidate.items() if k not in ("typename","countsComplete")})
+            result["updatedAt"] = today_str
+            result["countsComplete"] = True
+            status = "ok"
+    result["lastAttemptAt"] = today_str
+    result["lastAttemptStatus"] = status
+    return result
 
 
 def main():
@@ -691,7 +721,7 @@ def main():
 
     total_count = len(data)
     target_count = args.limit if args.limit > 0 else total_count
-    today_str = datetime.now().strftime("%Y-%m-%d")
+    today_str = datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%d")
 
     print(f"==================================================")
     print(f"🏕️  캠핑장 네이버 리뷰 수 자동 수집 시작")
@@ -701,6 +731,7 @@ def main():
     print(f"🔄 기존 데이터 덮어쓰기: {'예' if args.force else '아니오 (이어하기)'}")
     print(f"==================================================")
 
+    successful_count = 0
     updated_count = 0
     skipped_count = 0
     start_time = time.time()
@@ -720,47 +751,15 @@ def main():
             ):
                 skipped_count += 1
                 continue
-        elif not args.force and isinstance(nr, dict) and "placeName" in nr and nr.get("updatedAt") == today_str:
+        elif not args.force and isinstance(nr, dict) and "placeName" in nr and nr.get("updatedAt") == today_str and nr.get("lastAttemptStatus", "ok") == "ok":
             skipped_count += 1
             continue
 
-        if isinstance(nr, dict) and nr.get("placeId") and "placeName" in nr and not args.rediscover:
-            pid = str(nr["placeId"]).strip()
-            direct_cand = fetch_place_detail_by_id(pid)
-            if direct_cand:
-                review_info = dict(nr)
-                # Zero-regression guard: 기존에 양수 리뷰가 있었는데 일시적 오류로 0이 반환되면 기존 값 유지
-                if direct_cand["total"] > 0 or nr.get("total", 0) == 0:
-                    review_info["total"] = direct_cand["total"]
-                    review_info["visitor"] = direct_cand["visitor"]
-                    review_info["blog"] = direct_cand["blog"]
-                if direct_cand.get("placeName") and not review_info.get("placeName"):
-                    review_info["placeName"] = direct_cand["placeName"]
-                if direct_cand.get("placeAddr") and not review_info.get("placeAddr"):
-                    review_info["placeAddr"] = direct_cand["placeAddr"]
-                old_q = review_info.get("matchedQuery", "")
-                if f"place:{pid}" not in old_q:
-                    review_info["matchedQuery"] = f"{old_q} -> place:{pid}" if old_q else f"place:{pid}"
-            else:
-                if nr.get("total", 0) > 0:
-                    review_info = dict(nr)
-                else:
-                    review_info = fetch_campsite_review(item)
-                    if not review_info.get("placeId"):
-                        review_info = dict(nr)
-        else:
-            review_info = fetch_campsite_review(item)
-            if (
-                isinstance(nr, dict)
-                and nr.get("placeId")
-                and nr.get("total", 0) > 0
-                and review_info.get("total", 0) == 0
-            ):
-                review_info = dict(nr)
-
-        review_info["updatedAt"] = today_str
+        review_info = refresh_review(item, today_str, rediscover=args.rediscover)
         item["naverReview"] = review_info
         updated_count += 1
+        if review_info.get("lastAttemptStatus") == "ok":
+            successful_count += 1
 
         total_rev = review_info.get("total", 0)
         vis_rev = review_info.get("visitor", 0)
@@ -789,14 +788,14 @@ def main():
             os.replace(tmp_path, file_path)
             repo_dir = os.path.dirname(file_path)
             try:
-                subprocess.run(["git", "add", file_path], cwd=repo_dir, check=False)
+                subprocess.run(["git", "add", file_path], cwd=repo_dir, check=True)
                 subprocess.run(
                     ["git", "commit", "-m", f"chore: save Apollo-verified Naver Place review checkpoint (up to item {idx+1}/{total_count})"],
                     cwd=repo_dir,
-                    check=False,
+                    check=True,
                 )
-                subprocess.run(["git", "pull", "--rebase", "origin", "main"], cwd=repo_dir, check=False)
-                subprocess.run(["git", "push", "origin", "main"], cwd=repo_dir, check=False)
+                subprocess.run(["git", "pull", "--rebase", "origin", "main"], cwd=repo_dir, check=True)
+                subprocess.run(["git", "push", "origin", "main"], cwd=repo_dir, check=True)
                 print(f"  🚀 [Git Push] {idx+1}/{total_count} 체크포인트 origin/main 푸시 완료")
             except Exception as e:
                 print(f"  ⚠️ [Git Push 오류] {e}")
@@ -812,18 +811,22 @@ def main():
     if args.git_push_interval > 0 and updated_count > 0:
         repo_dir = os.path.dirname(file_path)
         try:
-            subprocess.run(["git", "add", file_path], cwd=repo_dir, check=False)
+            subprocess.run(["git", "add", file_path], cwd=repo_dir, check=True)
             subprocess.run(
                 ["git", "commit", "-m", f"chore: complete Apollo-verified Naver Place review collection ({total_count}/{total_count})"],
                 cwd=repo_dir,
                 check=False,
             )
-            subprocess.run(["git", "pull", "--rebase", "origin", "main"], cwd=repo_dir, check=False)
-            subprocess.run(["git", "push", "origin", "main"], cwd=repo_dir, check=False)
+            subprocess.run(["git", "pull", "--rebase", "origin", "main"], cwd=repo_dir, check=True)
+            subprocess.run(["git", "push", "origin", "main"], cwd=repo_dir, check=True)
             print(f"  🚀 [Git Push] 전체 {total_count}개 최종 수집 완료 및 origin/main 푸시 완료")
         except Exception as e:
             print(f"  ⚠️ [Git Push 오류] {e}")
 
+    print(f"검증 성공: {successful_count}개 / 재시도 필요: {updated_count-successful_count}개")
+    if updated_count > 0 and successful_count == 0:
+        print("오류: 검증된 리뷰 응답이 없습니다. 체크포인트를 보존하고 실행을 실패로 표시합니다.")
+        sys.exit(2)
     elapsed = time.time() - start_time
     print(f"==================================================")
     print(f"✅ 수집 완료!")

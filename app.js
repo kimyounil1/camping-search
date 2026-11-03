@@ -58,6 +58,7 @@ const SORT_LABELS = {
   interest: "정렬: 관심도순",
   review: "정렬: 리뷰순",
   time: "정렬: 시간순",
+  distance: "정렬: 가까운 순",
 };
 
 const form = document.querySelector("#filters");
@@ -122,25 +123,6 @@ const phoneQuery = window.matchMedia("(max-width: 959px)");
 const numberFormat = new Intl.NumberFormat("ko-KR");
 const CAMP_PAGE = "https://www.gocamping.or.kr/bsite/camp/info/read.do?c_no=";
 const TEXT_KEYS = ["intro", "lineIntro", "featureNm", "glampInnerFclty", "caravInnerFclty", "sbrsCl"];
-const TOILET_KEYS = ["lineIntro", "featureNm", "intro"];
-const TOILET_WORD = "(?:화장실|욕실|샤워실|샤워장|샤워부스|샤워룸|샤워시설)";
-// "개별화장실", "사이트마다 개별 화장실과 샤워실", "개별개수대와 화장실" 같은 직접 표현.
-const TOILET_DIRECT = new RegExp(
-  `(?:개별|개인|전용|독립|단독|내부|객실내|자체|사이트별|사이트마다|각사이트|개별적으로사용하는|(?:개별|사이트마다)(?:개수대|구비)[,및와과(]{0,2})${TOILET_WORD}`,
-  "gu",
-);
-// 고캠핑 소개의 "카라반 내부에는 침대, … 개수대, 화장실, 샤워장" 같은 객실 안 시설 목록.
-const TOILET_UNIT = "(?:카라반|글램핑|객실|캐빈|독채|룸|텐트|하우스|트레일러|캠핑카|펜션|숙소|모든동|각동|글램핑동|카라반동)";
-const TOILET_INSIDE = new RegExp(
-  `(?:${TOILET_UNIT}?(?:내부|실내)(?:는|에는|에|엔|에도)|${TOILET_UNIT}(?:안에는|안에|안엔|은|는|에는|마다|별로)|(?:전|모든|각)객실(?:에|에는|마다|은)?)([^.!?]{0,70}?)${TOILET_WORD}`,
-  "gu",
-);
-const TOILET_WORD_END = new RegExp(`${TOILET_WORD}$`, "u");
-const TOILET_AFTER_NEGATE = /^[^.!?]{0,12}?(?:없|미설치|미비|불가|공용|공동|외부|별도로|남녀|남\/녀)/u;
-const TOILET_BEFORE_SHARED = /(?:공용|공동|관리동|관리실|편의동|편의시설|부대시설|커뮤니티|휴게|건물|남녀|남자|여자|아이들|어린이|유아|키즈|캠퍼만을위한)[^.!?]{0,10}$|(?:수영장|풀)(?:과|와|및|의)$/u;
-const TOILET_LIST_SHARED = /(?:공용|공동|관리동|관리실|외부|남녀|취사장|편의시설|부대시설|매점|수영장|놀이|카페|하천|공중|중앙|강아지|반려|애견|자유롭게|누구나|캠핑장|야영장|사이트)/u;
-const TOILET_INNER = /내부화장실|내부샤워실/gu;
-const TOILET_RATIO = 0.8;
 const PET_BLOCKS = ["애견불가", "반려동물불가", "반려견불가"];
 const CHIPS = {
   감성: { phrases: ["감성"] },
@@ -263,12 +245,12 @@ function groupRows(rows) {
   const list = [];
   rows.forEach((row, idx) => {
     const contentId = row.facility && row.facility.contentId ? String(row.facility.contentId).trim() : "";
-    const rowKey = `${row.name}__${row.region}__${contentId || idx}`;
+    const rowKey = CampingCore.rowId(row);
     const naverReview = sanitizeNaverReview(row.naverReview);
     const facility = row.facility || null;
     if (facility) {
       facility.toilet = toiletInfo(facility);
-      facility.estimated = Boolean(facility.toilet);
+      facility.estimated = facility.toilet.kinds.some(k=>!["unknown","shower"].includes(k));
     }
     const coord = placeCoord(row);
     const item = {
@@ -289,7 +271,7 @@ function groupRows(rows) {
       estimated: Boolean(facility && facility.estimated),
       types: facility && Array.isArray(facility.types) ? [...facility.types] : [],
       reviewTotal: naverReview && naverReview.total > 0 ? naverReview.total : 0,
-      haystack: normalize(`${row.name} ${row.region} ${facility && facility.locationNote ? facility.locationNote : ""}`),
+      haystack: CampingCore.searchDocument(row),
     };
     list.push(item);
   });
@@ -298,12 +280,7 @@ function groupRows(rows) {
 }
 
 function placeCoord(row) {
-  const lat = Number(row.lat);
-  const lng = Number(row.lng);
-  if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
-    return null;
-  }
-  return { lat, lng };
+ return CampingCore.validCoord(row.lat,row.lng)?{lat:Number(row.lat),lng:Number(row.lng)}:null;
 }
 
 function collapseFacilities(item) {
@@ -443,72 +420,7 @@ function findPhrase(packed, phrase, ranges) {
   return "";
 }
 
-function toiletTextMatch(facility) {
-  for (const key of TOILET_KEYS) {
-    const packed = compactWithMap(facility[key]);
-    const text = packed.compact;
-    if (!text) {
-      continue;
-    }
-    for (const match of text.matchAll(TOILET_DIRECT)) {
-      const end = match.index + match[0].length;
-      if (TOILET_BEFORE_SHARED.test(text.slice(Math.max(0, match.index - 12), match.index))) {
-        continue;
-      }
-      if (TOILET_AFTER_NEGATE.test(text.slice(end))) {
-        continue;
-      }
-      return excerptAround(packed, match.index, match[0].length);
-    }
-    for (const match of text.matchAll(TOILET_INSIDE)) {
-      const end = match.index + match[0].length;
-      if (TOILET_LIST_SHARED.test(match[1])) {
-        continue;
-      }
-      if (TOILET_BEFORE_SHARED.test(text.slice(Math.max(0, match.index - 12), match.index))) {
-        continue;
-      }
-      if (TOILET_AFTER_NEGATE.test(text.slice(end))) {
-        continue;
-      }
-      const wordStart = end - match[0].match(TOILET_WORD_END)[0].length;
-      return excerptAround(packed, wordStart, end - wordStart);
-    }
-  }
-  return "";
-}
-
-// 개별 화장실 판단. 근거가 강한 순서로 고캠핑 내부시설 분류, 소개 문구, 화장실 수 비율을 봅니다.
-function toiletInfo(facility) {
-  if (!facility) {
-    return null;
-  }
-  const inner = [
-    ["글램핑", facility.glampInnerFclty],
-    ["카라반", facility.caravInnerFclty],
-  ]
-    .map(([kind, value]) => [kind, String(value || "").match(TOILET_INNER) || []])
-    .filter(([, found]) => found.length > 0);
-  if (inner.length > 0) {
-    const kinds = inner.map(([kind]) => kind).join("·");
-    const items = [...new Set(inner.flatMap(([, found]) => found))].join("·");
-    return { basis: "category", label: "개별화장실", detail: `고캠핑 ${kinds} 내부시설: ${items}` };
-  }
-  const excerpt = toiletTextMatch(facility);
-  if (excerpt) {
-    return { basis: "text", label: "개별화장실", detail: `소개 문구: ${excerpt}` };
-  }
-  const toilets = Number(facility.toiletCo) || 0;
-  const sites = Number(facility.totalSites) || 0;
-  if (sites > 0 && toilets >= sites * TOILET_RATIO) {
-    return {
-      basis: "ratio",
-      label: "개별화장실 추정",
-      detail: `화장실 ${numberFormat.format(toilets)}개 / 사이트 ${numberFormat.format(sites)}면`,
-    };
-  }
-  return null;
-}
+function toiletInfo(facility) { return CampingCore.facilityInfo(facility); }
 
 function phraseExcerpt(facility, phrases, pet, keys) {
   if (!facility) {
@@ -549,22 +461,9 @@ function animalExcerpt(facility) {
   return text;
 }
 
-function chipExcerpt(facility, chipId) {
-  const chip = CHIPS[chipId];
-  if (!chip || !facility) {
-    return "";
-  }
-  const excerpt = phraseExcerpt(facility, chip.phrases, Boolean(chip.pet), TEXT_KEYS);
-  if (excerpt) {
-    return excerpt;
-  }
-  if (chip.pet && animalAllowed(facility)) {
-    return animalExcerpt(facility);
-  }
-  if (chip.estimated && facility.toilet) {
-    return facility.toilet.detail;
-  }
-  return "";
+function chipExcerpt(facility,chipId) {
+ const chip=CHIPS[chipId];
+ return chip&&facility?CampingCore.positiveExcerpt(facility,chip.phrases,chipId):"";
 }
 
 function activeChipGroups() {
@@ -601,43 +500,23 @@ function cardExcerpt(facility, chipGroups) {
   return "";
 }
 
-function currentList() {
-  const sidos = checkedValues(sidoChoices);
-  const query = normalize(queryEl.value);
-  const types = checkedValues(indutyChoices);
-  const estimates = checkedValues(estimateChoices);
-  const chipGroups = activeChipGroups();
-  const filtered = groups.filter((item) => {
-    if (sidos.length > 0) {
-      const hit = item.places.some((place) => sidos.includes(place.sido));
-      if (!hit) {
-        return false;
-      }
-    }
-    if (query && !item.haystack.includes(query)) {
-      return false;
-    }
-    if (types.length > 0 && !types.some((type) => item.types.includes(type))) {
-      return false;
-    }
-    if (estimates.length === 1 && estimates[0] === "yes" && !item.estimated) {
-      return false;
-    }
-    if (estimates.length === 1 && estimates[0] === "no" && item.estimated) {
-      return false;
-    }
-    if (chipGroups.length > 0 && !item.regionFacilities.some((facility) => placeMatchesChips(facility, chipGroups))) {
-      return false;
-    }
-    return true;
-  });
-
-  if (sortMode === "review") {
-    filtered.sort((a, b) => b.reviewTotal - a.reviewTotal || a.rank - b.rank || a.name.localeCompare(b.name, "ko"));
-  } else {
-    filtered.sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name, "ko"));
-  }
-  return filtered;
+function currentList(ignoreTravel=false) {
+ const sidos=checkedValues(sidoChoices),types=checkedValues(indutyChoices),toilets=checkedValues(estimateChoices);
+ const district=document.querySelector("#district-select").value,maxMinutes=Number(document.querySelector("#max-travel").value)||0;
+ const chipGroups=activeChipGroups();
+ const filtered=groups.filter(item=>{
+  if(sidos.length&&!item.places.some(p=>sidos.includes(p.sido)))return false;
+  if(district&&!item.regions.includes(district))return false;
+  if(!CampingCore.matchesQuery(item.haystack,queryEl.value))return false;
+  if(types.length&&!types.some(t=>item.types.includes(t)))return false;
+  if(toilets.length&&!toilets.some(t=>(item.regionFacilities[0]?.toilet?.kinds||["unknown"]).includes(t)))return false;
+  if(chipGroups.length&&!item.regionFacilities.some(f=>placeMatchesChips(f,chipGroups)))return false;
+  if(savedOnly&&!savedIds.has(item.rowKey))return false;
+  if(!ignoreTravel&&maxMinutes&&origin){const sec=bestSeconds(item);if(sec===null||sec>maxMinutes*60)return false;}
+  return true;
+ });
+ filtered.sort(sortMode==="review"?(a,b)=>b.reviewTotal-a.reviewTotal||a.rank-b.rank:(a,b)=>a.rank-b.rank);
+ return filtered;
 }
 
 function announce(text, immediate) {
@@ -858,13 +737,14 @@ function placeBlock(item, index, chipGroups, matchIndex, displayOrder) {
   const tagsGroup = document.createElement("div");
   tagsGroup.className = "row-tags";
   const toilet = facility ? facility.toilet : null;
-  if (toilet) {
+  if (toilet && toilet.kinds.some(k=>k!=="unknown")) {
     const ribbonTag = document.createElement("span");
     ribbonTag.className = toilet.basis === "ratio" ? "tag-ribbon is-estimate" : "tag-ribbon";
     ribbonTag.textContent = toilet.label;
     ribbonTag.title = toilet.detail;
     tagsGroup.append(ribbonTag);
   }
+  appendCardTools(block,item);
   const typeList = (facility && facility.types && facility.types.length ? facility.types : item.types).slice(0, 2);
   for (const type of typeList) {
     const typeTag = document.createElement("span");
@@ -894,7 +774,7 @@ function placeBlock(item, index, chipGroups, matchIndex, displayOrder) {
   regionEl.append(regFull, regShort);
   metaLeft.append(regionEl);
 
-  const travel = travelText({ name: item.name, region: item.regions[index] });
+  const travel = travelText({ rowKey:item.rowKey,name:item.name,region:item.regions[index] });
   if (travel) {
     const travelBadge = document.createElement("span");
     travelBadge.className = "travel-badge";
@@ -1010,7 +890,7 @@ function placeBlock(item, index, chipGroups, matchIndex, displayOrder) {
   if (interior) {
     subParts.push(interior);
   }
-  if (toilet && toilet.basis !== "category" && !subParts.includes(toilet.detail)) {
+  if (toilet && toilet.detail && !subParts.includes(toilet.detail)) {
     subParts.push(toilet.detail);
   }
   if (subParts.length > 0) {
@@ -1104,6 +984,7 @@ function renderResults(list, immediate) {
   slice.forEach((item, offset) => {
     const displayOrder = start + offset + 1;
     const li = document.createElement("li");
+    li.dataset.rowKey=item.rowKey;
     const hasActiveRoute = Boolean(
       origin &&
       activeRoutePlace &&
@@ -1130,7 +1011,7 @@ function renderResults(list, immediate) {
 }
 
 const PIN_LIMIT = 100;
-const TABLE_COORD_LIMIT = 300;
+const TABLE_COORD_LIMIT = 80;
 const DRIVING_TABLE = "https://router.project-osrm.org/table/v1/driving/";
 const DRIVING_ROUTE = "https://router.project-osrm.org/route/v1/driving/";
 let campMap = null;
@@ -1145,6 +1026,8 @@ let originToken = 0;
 let sortMode = "interest";
 let travelTimes = new Map();
 let travelState = "idle";
+let travelProgress={done:0,total:0};
+let travelUnavailable=new Set();
 let travelSignature = "";
 let travelToken = 0;
 let travelTimer = 0;
@@ -1479,17 +1362,11 @@ function renderMap(list) {
 }
 
 function render(options) {
-  const immediate = Boolean(options && options.immediate);
-  const list = currentList();
-  if (clearQueryBtn) {
-    clearQueryBtn.hidden = queryEl.value.trim().length === 0;
-  }
-  syncSort();
-  renderActiveFilters();
-  renderTop(list);
-  renderResults(orderedList(list), immediate);
-  renderMap(list);
-  scheduleTravel(list);
+ const immediate=Boolean(options&&options.immediate),base=currentList(true),list=currentList();
+ if(clearQueryBtn)clearQueryBtn.hidden=!queryEl.value.trim();
+ syncSort();renderActiveFilters();renderTop(orderedList(list));
+ renderResults(orderedList(list),immediate);renderMap(orderedList(list));
+ scheduleTravel(base);renderFeatureStatus();writeSearchState();
 }
 
 function scrollToTable() {
@@ -1531,7 +1408,12 @@ if (clearQueryBtn) {
 }
 
 function setSortMode(value) {
-  sortMode = value === "review" || value === "time" ? value : "interest";
+  if(["time","distance"].includes(value)&&!origin){
+    document.querySelector("#origin-modal").showModal();
+    notice("출발지 주소를 입력하거나 지도에서 출발지를 선택하세요.");
+    syncSort();return;
+  }
+  sortMode=["interest","review","time","distance"].includes(value)?value:"interest";
   syncSort();
   page = 1;
   render({ immediate: true });
@@ -1551,7 +1433,8 @@ for (const pill of sortPills) {
 
 if (mobileSortCycleBtn) {
   mobileSortCycleBtn.addEventListener("click", () => {
-    const next = sortMode === "interest" ? "review" : sortMode === "review" ? "time" : "interest";
+    const modes=["interest","review","distance","time"];
+    const next=modes[(modes.indexOf(sortMode)+1)%modes.length];
     setSortMode(next);
   });
 }
@@ -1613,8 +1496,10 @@ function resetAllFilters() {
     input.checked = false;
   }
   queryEl.value = "";
-  page = 1;
-  render({ immediate: true });
+  document.querySelector("#district-select").value="";
+  document.querySelector("#max-travel").value="";
+  savedOnly=false;fillDistricts();
+  page = 1;render({immediate:true});
 }
 
 clearBtn.addEventListener("click", () => {
@@ -1842,9 +1727,7 @@ if (!phoneQuery.matches) {
   notesEl.open = true;
 }
 
-function travelKey(place) {
-  return `${place.name}\t${place.region}`;
-}
+function travelKey(place) {return place.rowKey||place.name+"\t"+place.region;}
 
 function travelText(place) {
   const travel = travelTimes.get(travelKey(place));
@@ -1871,7 +1754,7 @@ function formatTravel(travel) {
 function bestSeconds(item) {
   let best = null;
   for (let index = 0; index < item.regions.length; index += 1) {
-    const travel = travelTimes.get(travelKey({ name: item.name, region: item.regions[index] }));
+    const travel = travelTimes.get(travelKey({rowKey:item.rowKey,name:item.name,region:item.regions[index]}));
     if (!travel) {
       continue;
     }
@@ -1883,30 +1766,18 @@ function bestSeconds(item) {
 }
 
 function orderedList(list) {
-  if (sortMode !== "time") {
-    return list;
-  }
-  return list.slice().sort((a, b) => {
-    const left = bestSeconds(a);
-    const right = bestSeconds(b);
-    if (left === null && right === null) {
-      return a.rank - b.rank;
-    }
-    if (left === null) {
-      return 1;
-    }
-    if (right === null) {
-      return -1;
-    }
-    if (left !== right) {
-      return left - right;
-    }
-    return a.rank - b.rank;
-  });
+ if(!origin||!["time","distance"].includes(sortMode))return list;
+ return list.slice().sort((a,b)=>{
+  if(sortMode==="distance"){const ac=a.coords.find(Boolean),bc=b.coords.find(Boolean);
+   return (ac?CampingCore.distanceKm(origin,ac):Infinity)-(bc?CampingCore.distanceKm(origin,bc):Infinity)||a.rank-b.rank;}
+  const left=bestSeconds(a),right=bestSeconds(b);
+  return (left===null?Infinity:left)-(right===null?Infinity:right)||a.rank-b.rank;
+ });
 }
 
 function drivingPins(list) {
-  return pinPlaces(list).slice(0, Math.min(PIN_LIMIT, TABLE_COORD_LIMIT - 1));
+ const pins=pinPlaces(list);
+ return origin?pins.sort((a,b)=>CampingCore.distanceKm(origin,a)-CampingCore.distanceKm(origin,b)):pins;
 }
 
 function pinSignature(list) {
@@ -2332,6 +2203,7 @@ function setOrigin(lat, lng) {
   clearRoutePolyline();
   sortMode = "time";
   travelTimes = new Map();
+  travelUnavailable=new Set();
   travelState = "loading";
   travelSignature = "";
   syncSort();
@@ -2356,6 +2228,7 @@ function clearOrigin() {
   clearRoutePolyline();
   origin = null;
   travelTimes = new Map();
+  travelUnavailable=new Set();
   travelState = "idle";
   travelSignature = "";
   sortMode = "interest";
@@ -2371,92 +2244,51 @@ function clearOrigin() {
 }
 
 function scheduleTravel(list) {
-  if (!origin) {
-    return;
-  }
-  const signature = pinSignature(list);
-  if (signature === travelSignature) {
-    if (travelState === "ready") {
-      ensureAutoRoute(list);
-    }
-    return;
-  }
-  travelSignature = signature;
-  window.clearTimeout(travelTimer);
-  travelState = "loading";
-  updateOriginUi();
-  travelTimer = window.setTimeout(() => {
-    requestTravel();
-  }, 80);
+ if(!origin||(sortMode!=="time"&&!Number(document.querySelector("#max-travel").value))){
+  window.clearTimeout(travelTimer);if(travelAbort)travelAbort.abort();
+  travelToken+=1;travelSignature="";travelState="idle";return;
+ }
+ const signature=formatCoord(origin.lng,origin.lat)+"|"+pinSignature(list);
+ if(signature===travelSignature)return;
+ travelSignature=signature;travelToken+=1;if(travelAbort)travelAbort.abort();
+ window.clearTimeout(travelTimer);travelState="loading";updateOriginUi();
+ travelTimer=window.setTimeout(requestTravel,150);
 }
 
 async function requestTravel() {
-  if (!origin) {
-    return;
-  }
-  const pins = drivingPins(currentList());
-  const token = ++travelToken;
-  if (travelAbort) {
-    travelAbort.abort();
-  }
-  if (pins.length === 0) {
-    travelTimes = new Map();
-    travelState = "ready";
-    ensureAutoRoute(currentList());
-    refreshOpenCampCard();
-    return;
-  }
-  const controller = new AbortController();
-  travelAbort = controller;
-  const coords = [formatCoord(origin.lng, origin.lat)];
-  for (const place of pins) {
-    coords.push(formatCoord(place.lng, place.lat));
-  }
+ if(!origin)return;
+ const pins=drivingPins(currentList(true)),token=++travelToken,here={...origin};
+ if(travelAbort)travelAbort.abort();
+ const controller=new AbortController();travelAbort=controller;
+ const pending=pins.filter(p=>!travelTimes.has(travelKey(p))&&!travelUnavailable.has(travelKey(p)));
+ travelProgress={done:pins.length-pending.length,total:pins.length};
+ let failures=0;
+ for(let offset=0;offset<pending.length;offset+=TABLE_COORD_LIMIT){
+  if(token!==travelToken)return;
+  const batch=pending.slice(offset,offset+TABLE_COORD_LIMIT);
+  const coords=[formatCoord(here.lng,here.lat),...batch.map(p=>formatCoord(p.lng,p.lat))];
+  const timer=window.setTimeout(()=>controller.abort(),15000);
   try {
-    const response = await fetch(`${DRIVING_TABLE}${coords.join(";")}?sources=0&annotations=duration,distance`, {
-      signal: controller.signal,
-    });
-    if (token !== travelToken) {
-      return;
-    }
-    if (!response.ok) {
-      throw new Error("http");
-    }
-    const data = await response.json();
-    if (token !== travelToken) {
-      return;
-    }
-    if (!data || data.code !== "Ok" || !Array.isArray(data.durations) || !Array.isArray(data.durations[0])) {
-      throw new Error("route");
-    }
-    const durations = data.durations[0];
-    const distances = data.distances && Array.isArray(data.distances[0]) ? data.distances[0] : [];
-    const next = new Map();
-    pins.forEach((place, index) => {
-      const seconds = durations[index + 1];
-      const meters = distances[index + 1];
-      if (typeof seconds !== "number" || !Number.isFinite(seconds)) {
-        return;
-      }
-      if (typeof meters !== "number" || !Number.isFinite(meters)) {
-        return;
-      }
-      next.set(travelKey(place), { seconds, meters });
-    });
-    travelTimes = next;
-    travelState = "ready";
-  } catch (error) {
-    if (error && error.name === "AbortError") {
-      return;
-    }
-    if (token !== travelToken) {
-      return;
-    }
-    travelTimes = new Map();
-    travelState = "error";
-  }
-  ensureAutoRoute(currentList());
-  refreshOpenCampCard();
+   const response=await fetch(DRIVING_TABLE+coords.join(";")+"?sources=0&annotations=duration,distance",{signal:controller.signal});
+   if(!response.ok)throw new Error("http");
+   const data=await response.json();if(token!==travelToken)return;
+   if(data.code!=="Ok"||!Array.isArray(data.durations?.[0]))throw new Error("route");
+   batch.forEach((place,i)=>{
+    const seconds=data.durations[0][i+1],meters=data.distances?.[0]?.[i+1];
+    if(Number.isFinite(seconds)&&Number.isFinite(meters)&&seconds!==null&&meters!==null)travelTimes.set(travelKey(place),{seconds,meters});
+    else travelUnavailable.add(travelKey(place));
+   });
+  }catch(error){if(token!==travelToken)return;failures+=batch.length;if(controller.signal.aborted){window.clearTimeout(timer);break;}}
+  finally{window.clearTimeout(timer);}
+  travelProgress.done=Math.min(pins.length,travelProgress.done+batch.length);
+  renderResults(orderedList(currentList()),true);renderFeatureStatus();updateOriginUi();
+  if(offset+TABLE_COORD_LIMIT<pending.length)await new Promise(r=>window.setTimeout(r,1000));
+ }
+ if(token!==travelToken)return;
+ travelState=failures?"partial":"ready";
+ travelProgress.done=pins.filter(p=>travelTimes.has(travelKey(p))||travelUnavailable.has(travelKey(p))).length;
+ ensureAutoRoute(currentList());renderMap(orderedList(currentList()));
+ updateOriginUi();renderFeatureStatus();refreshOpenCampCard();
 }
 
 async function init() {
@@ -2480,15 +2312,17 @@ async function init() {
       }
     }
     if (latestDate && reviewUpdatedText) {
-      reviewUpdatedText.textContent = `리뷰 데이터 ${latestDate.replace(/-/g, ".")}`;
+      const dates=rows.map(r=>r.naverReview?.updatedAt).filter(Boolean).sort();
+      const oldest=dates[0]||latestDate;
+      reviewUpdatedText.textContent="리뷰 수집 "+oldest.replace(/-/g,".")+(oldest!==latestDate?" ~ "+latestDate.replace(/-/g,"."):"");
     }
 
     fillSido();
+    fillDistricts();
+    restoreSearchState();
     render({ immediate: true });
   } catch {
     countEl.textContent = "목록을 불러오지 못했습니다. 페이지를 다시 열어 주세요.";
     liveEl.textContent = countEl.textContent;
   }
 }
-
-init();

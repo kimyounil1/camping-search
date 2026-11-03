@@ -1,37 +1,51 @@
 name: Update Naver Reviews
-
 on:
-  workflow_dispatch: # 수동 실행 (GitHub 웹 UI에서 Run workflow 클릭)
+  workflow_dispatch:
   schedule:
-    - cron: '0 0 1 * *' # 매월 1일 자정(UTC) 자동 실행
-
+    - cron: '0 0 1 * *'
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+concurrency:
+  group: camping-data-update
+  cancel-in-progress: false
 jobs:
   update-reviews:
     runs-on: ubuntu-latest
     timeout-minutes: 240
-    permissions:
-      contents: write
-
     steps:
-      - name: 저장소 체크아웃
-        uses: actions/checkout@v4
-
-      - name: Python 설정
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-
-      - name: 의존성 설치
+      - run: pip install beautifulsoup4
+      - run: python -m unittest discover -s tests -p 'test_*.py'
+      - name: Update reviews
+        run: python scripts/update_naver_reviews.py --delay 1.0 --save-interval 50
+      - name: Fill missing coordinates
+        run: python scripts/fill_coordinates.py --workers 3
+      - name: Preserve data checkpoint
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: camping-data-checkpoint
+          path: |
+            camping-search-rank-all.json
+            coordinate-update-report.json
+          retention-days: 7
+      - name: Commit data
         run: |
-          pip install beautifulsoup4
-
-      - name: 네이버 리뷰 수 업데이트 실행
-        run: |
-          python scripts/update_naver_reviews.py --delay 1.0 --save-interval 50
-
-      - name: 변경사항 커밋 및 푸시
-        run: |
-          git config --local user.email "action@github.com"
-          git config --local user.name "GitHub Action"
-          git add camping-search-rank-all.json
-          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: 네이버 리뷰 데이터 최신화 [$(date +'%Y-%m-%d')]" && git pull --rebase origin main && git push origin main)
+          git config user.email "action@github.com"
+          git config user.name "GitHub Action"
+          git add camping-search-rank-all.json coordinate-update-report.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: update reviews and campsite coordinates"
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi
+  deploy:
+    needs: update-reviews
+    uses: ./.github/workflows/deploy.yml

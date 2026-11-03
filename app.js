@@ -122,8 +122,25 @@ const phoneQuery = window.matchMedia("(max-width: 959px)");
 const numberFormat = new Intl.NumberFormat("ko-KR");
 const CAMP_PAGE = "https://www.gocamping.or.kr/bsite/camp/info/read.do?c_no=";
 const TEXT_KEYS = ["intro", "lineIntro", "featureNm", "glampInnerFclty", "caravInnerFclty", "sbrsCl"];
-const ESTIMATE_KEYS = ["intro", "lineIntro", "featureNm"];
-const ESTIMATE_PHRASES = ["개별화장실", "개별욕실", "개별샤워", "프라이빗"];
+const TOILET_KEYS = ["lineIntro", "featureNm", "intro"];
+const TOILET_WORD = "(?:화장실|욕실|샤워실|샤워장|샤워부스|샤워룸|샤워시설)";
+// "개별화장실", "사이트마다 개별 화장실과 샤워실", "개별개수대와 화장실" 같은 직접 표현.
+const TOILET_DIRECT = new RegExp(
+  `(?:개별|개인|전용|독립|단독|내부|객실내|자체|사이트별|사이트마다|각사이트|개별적으로사용하는|(?:개별|사이트마다)(?:개수대|구비)[,및와과(]{0,2})${TOILET_WORD}`,
+  "gu",
+);
+// 고캠핑 소개의 "카라반 내부에는 침대, … 개수대, 화장실, 샤워장" 같은 객실 안 시설 목록.
+const TOILET_UNIT = "(?:카라반|글램핑|객실|캐빈|독채|룸|텐트|하우스|트레일러|캠핑카|펜션|숙소|모든동|각동|글램핑동|카라반동)";
+const TOILET_INSIDE = new RegExp(
+  `(?:${TOILET_UNIT}?(?:내부|실내)(?:는|에는|에|엔|에도)|${TOILET_UNIT}(?:안에는|안에|안엔|은|는|에는|마다|별로)|(?:전|모든|각)객실(?:에|에는|마다|은)?)([^.!?]{0,70}?)${TOILET_WORD}`,
+  "gu",
+);
+const TOILET_WORD_END = new RegExp(`${TOILET_WORD}$`, "u");
+const TOILET_AFTER_NEGATE = /^[^.!?]{0,12}?(?:없|미설치|미비|불가|공용|공동|외부|별도로|남녀|남\/녀)/u;
+const TOILET_BEFORE_SHARED = /(?:공용|공동|관리동|관리실|편의동|편의시설|부대시설|커뮤니티|휴게|건물|남녀|남자|여자|아이들|어린이|유아|키즈|캠퍼만을위한)[^.!?]{0,10}$|(?:수영장|풀)(?:과|와|및|의)$/u;
+const TOILET_LIST_SHARED = /(?:공용|공동|관리동|관리실|외부|남녀|취사장|편의시설|부대시설|매점|수영장|놀이|카페|하천|공중|중앙|강아지|반려|애견|자유롭게|누구나|캠핑장|야영장|사이트)/u;
+const TOILET_INNER = /내부화장실|내부샤워실/gu;
+const TOILET_RATIO = 0.8;
 const PET_BLOCKS = ["애견불가", "반려동물불가", "반려견불가"];
 const CHIPS = {
   감성: { phrases: ["감성"] },
@@ -249,6 +266,10 @@ function groupRows(rows) {
     const rowKey = `${row.name}__${row.region}__${contentId || idx}`;
     const naverReview = sanitizeNaverReview(row.naverReview);
     const facility = row.facility || null;
+    if (facility) {
+      facility.toilet = toiletInfo(facility);
+      facility.estimated = Boolean(facility.toilet);
+    }
     const coord = placeCoord(row);
     const item = {
       rowKey,
@@ -422,6 +443,73 @@ function findPhrase(packed, phrase, ranges) {
   return "";
 }
 
+function toiletTextMatch(facility) {
+  for (const key of TOILET_KEYS) {
+    const packed = compactWithMap(facility[key]);
+    const text = packed.compact;
+    if (!text) {
+      continue;
+    }
+    for (const match of text.matchAll(TOILET_DIRECT)) {
+      const end = match.index + match[0].length;
+      if (TOILET_BEFORE_SHARED.test(text.slice(Math.max(0, match.index - 12), match.index))) {
+        continue;
+      }
+      if (TOILET_AFTER_NEGATE.test(text.slice(end))) {
+        continue;
+      }
+      return excerptAround(packed, match.index, match[0].length);
+    }
+    for (const match of text.matchAll(TOILET_INSIDE)) {
+      const end = match.index + match[0].length;
+      if (TOILET_LIST_SHARED.test(match[1])) {
+        continue;
+      }
+      if (TOILET_BEFORE_SHARED.test(text.slice(Math.max(0, match.index - 12), match.index))) {
+        continue;
+      }
+      if (TOILET_AFTER_NEGATE.test(text.slice(end))) {
+        continue;
+      }
+      const wordStart = end - match[0].match(TOILET_WORD_END)[0].length;
+      return excerptAround(packed, wordStart, end - wordStart);
+    }
+  }
+  return "";
+}
+
+// 개별 화장실 판단. 근거가 강한 순서로 고캠핑 내부시설 분류, 소개 문구, 화장실 수 비율을 봅니다.
+function toiletInfo(facility) {
+  if (!facility) {
+    return null;
+  }
+  const inner = [
+    ["글램핑", facility.glampInnerFclty],
+    ["카라반", facility.caravInnerFclty],
+  ]
+    .map(([kind, value]) => [kind, String(value || "").match(TOILET_INNER) || []])
+    .filter(([, found]) => found.length > 0);
+  if (inner.length > 0) {
+    const kinds = inner.map(([kind]) => kind).join("·");
+    const items = [...new Set(inner.flatMap(([, found]) => found))].join("·");
+    return { basis: "category", label: "개별화장실", detail: `고캠핑 ${kinds} 내부시설: ${items}` };
+  }
+  const excerpt = toiletTextMatch(facility);
+  if (excerpt) {
+    return { basis: "text", label: "개별화장실", detail: `소개 문구: ${excerpt}` };
+  }
+  const toilets = Number(facility.toiletCo) || 0;
+  const sites = Number(facility.totalSites) || 0;
+  if (sites > 0 && toilets >= sites * TOILET_RATIO) {
+    return {
+      basis: "ratio",
+      label: "개별화장실 추정",
+      detail: `화장실 ${numberFormat.format(toilets)}개 / 사이트 ${numberFormat.format(sites)}면`,
+    };
+  }
+  return null;
+}
+
 function phraseExcerpt(facility, phrases, pet, keys) {
   if (!facility) {
     return "";
@@ -473,9 +561,8 @@ function chipExcerpt(facility, chipId) {
   if (chip.pet && animalAllowed(facility)) {
     return animalExcerpt(facility);
   }
-  if (chip.estimated && facility.estimated) {
-    const keyword = phraseExcerpt(facility, ESTIMATE_PHRASES, false, ESTIMATE_KEYS);
-    return keyword || "개별 화장실 추정";
+  if (chip.estimated && facility.toilet) {
+    return facility.toilet.detail;
   }
   return "";
 }
@@ -770,11 +857,12 @@ function placeBlock(item, index, chipGroups, matchIndex, displayOrder) {
 
   const tagsGroup = document.createElement("div");
   tagsGroup.className = "row-tags";
-  const isEstimated = Boolean((facility && facility.estimated) || (index === 0 && item.estimated));
-  if (isEstimated) {
+  const toilet = facility ? facility.toilet : null;
+  if (toilet) {
     const ribbonTag = document.createElement("span");
-    ribbonTag.className = "tag-ribbon";
-    ribbonTag.textContent = "개별화장실 추정";
+    ribbonTag.className = toilet.basis === "ratio" ? "tag-ribbon is-estimate" : "tag-ribbon";
+    ribbonTag.textContent = toilet.label;
+    ribbonTag.title = toilet.detail;
     tagsGroup.append(ribbonTag);
   }
   const typeList = (facility && facility.types && facility.types.length ? facility.types : item.types).slice(0, 2);
@@ -921,6 +1009,9 @@ function placeBlock(item, index, chipGroups, matchIndex, displayOrder) {
   const interior = interiorText(facility);
   if (interior) {
     subParts.push(interior);
+  }
+  if (toilet && toilet.basis !== "category" && !subParts.includes(toilet.detail)) {
+    subParts.push(toilet.detail);
   }
   if (subParts.length > 0) {
     const line3 = document.createElement("p");
